@@ -16,6 +16,7 @@ public sealed class ZapierWebhookUtil : IZapierWebhookUtil
     private const string _clientId = nameof(ZapierWebhookUtil);
 
     private readonly IHttpClientCache _httpClientCache;
+    private WeakReference<Uri>? _lastUri;
 
     public ZapierWebhookUtil(IHttpClientCache httpClientCache)
     {
@@ -29,8 +30,7 @@ public sealed class ZapierWebhookUtil : IZapierWebhookUtil
         ArgumentException.ThrowIfNullOrWhiteSpace(webhookUrl);
         ArgumentNullException.ThrowIfNull(payload);
 
-        if (!Uri.TryCreate(webhookUrl, UriKind.Absolute, out Uri? uri) || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
-            throw new ArgumentException("The webhook URL must be an absolute HTTP or HTTPS URL.", nameof(webhookUrl));
+        Uri uri = GetUri(webhookUrl);
 
         HttpClient client = await _httpClientCache.Get(_clientId, cancellationToken);
 
@@ -46,8 +46,7 @@ public sealed class ZapierWebhookUtil : IZapierWebhookUtil
         ArgumentException.ThrowIfNullOrWhiteSpace(webhookUrl);
         ArgumentNullException.ThrowIfNull(payload);
 
-        if (!Uri.TryCreate(webhookUrl, UriKind.Absolute, out Uri? uri) || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
-            throw new ArgumentException("The webhook URL must be an absolute HTTP or HTTPS URL.", nameof(webhookUrl));
+        Uri uri = GetUri(webhookUrl);
 
         HttpClient client = await _httpClientCache.Get(_clientId, cancellationToken);
 
@@ -55,5 +54,23 @@ public sealed class ZapierWebhookUtil : IZapierWebhookUtil
         response.EnsureSuccessStatusCode();
 
         return await response.Content.ReadAsStringAsync(cancellationToken);
+    }
+
+    private Uri GetUri(string webhookUrl)
+    {
+        // Avoid extending the lifetime of a URL containing a webhook secret.
+        WeakReference<Uri>? last = Volatile.Read(ref _lastUri);
+        if (last != null && last.TryGetTarget(out Uri? cached) && cached.OriginalString == webhookUrl)
+            return cached;
+
+        if (!Uri.TryCreate(webhookUrl, UriKind.Absolute, out Uri? uri) || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
+            throw new ArgumentException("The webhook URL must be an absolute HTTP or HTTPS URL.", nameof(webhookUrl));
+
+        if (last == null)
+            Volatile.Write(ref _lastUri, new WeakReference<Uri>(uri));
+        else
+            last.SetTarget(uri);
+
+        return uri;
     }
 }
